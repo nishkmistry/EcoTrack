@@ -255,3 +255,19 @@ def predict_next_hour(location_id: str):
         "model": pred_doc["model"],
         "source": {"dataset": "CAMS Global Forecast"},
     }
+
+
+@app.get("/api/predictions/all")
+def predict_all_cities():
+    """Fetch Copernicus CAMS operational PM2.5 forecasts for all available cities."""
+    locs = list(db.locations.find({}, {"name": 1, "state": 1, "coordinates": 1}))
+    results = []
+    for loc in locs:
+        try:
+            res = predict_next_hour(loc["_id"])
+            res["city"] = loc["name"]
+            res["state"] = loc.get("state", "")
+            results.append(res)
+        except Exception as exc:
+            results.append({"location_id": loc["_id"], "city": loc["name"], "error": str(exc)})
+    return results

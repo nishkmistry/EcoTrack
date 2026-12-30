@@ -24,7 +24,9 @@ export default function App() {
   const [trends, setTrends] = useState([]);
   const [anomalies, setAnomalies] = useState([]);
   const [prediction, setPrediction] = useState(null);
+  const [allPredictions, setAllPredictions] = useState([]);
   const [models, setModels] = useState([]);
+  const [apiError, setApiError] = useState(null);
 
   useEffect(() => {
     Promise.all([
@@ -32,14 +34,20 @@ export default function App() {
       fetch(`${API_BASE}/hotspots`).then((r) => r.json()),
       fetch(`${API_BASE}/pollution/summary`).then((r) => r.json()),
       fetch(`${API_BASE}/models`).then((r) => r.json()),
+      fetch(`${API_BASE}/predictions/all`).then((r) => r.json()),
     ])
-      .then(([locs, hs, sum, mods]) => {
+      .then(([locs, hs, sum, mods, allPreds]) => {
         setLocations(locs);
         setHotspots(hs);
         setSummary(sum);
         setModels(mods);
+        setAllPredictions(allPreds);
+        setApiError(null);
       })
-      .catch(console.error);
+      .catch((err) => {
+        console.error(err);
+        setApiError("Cannot connect to EcoTrack API (http://localhost:8000). Ensure Docker MongoDB and FastAPI uvicorn are running.");
+      });
   }, []);
 
   useEffect(() => {
@@ -107,6 +115,12 @@ export default function App() {
           ))}
         </select>
       </header>
+
+      {apiError && (
+        <div style={{ background: "rgba(239, 68, 68, 0.15)", border: "1px solid #ef4444", color: "#fca5a5", padding: "12px 16px", borderRadius: "8px", marginBottom: "20px", fontSize: "0.9rem" }}>
+          {apiError}
+        </div>
+      )}
 
       {/* KPI Cards */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "16px", marginBottom: "24px" }}>
@@ -223,15 +237,27 @@ export default function App() {
         </div>
 
         <div style={cardStyle}>
-          <h2 style={sectionTitle}>ML Model Performance (Chronological Test Split)</h2>
-          {xgbModel ? (
-            <div style={{ fontSize: "0.9rem", lineHeight: 1.7 }}>
-              <div><strong>Model:</strong> {xgbModel.name} ({xgbModel.algorithm})</div>
-              <div><strong>MAE:</strong> {xgbModel.metrics.mae} µg/m³ | <strong>RMSE:</strong> {xgbModel.metrics.rmse} | <strong>R²:</strong> {xgbModel.metrics.r2}</div>
-            </div>
-          ) : (
-            <p style={{ color: "#94a3b8" }}>Loading model metrics...</p>
-          )}
+          <h2 style={sectionTitle}>All-Cities Copernicus CAMS Forecast (1h / 6h / 24h)</h2>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.85rem" }}>
+            <thead>
+              <tr style={{ borderBottom: "1px solid #334155", textAlign: "left", color: "#94a3b8" }}>
+                <th style={{ padding: "8px" }}>City</th>
+                <th style={{ padding: "8px" }}>1h</th>
+                <th style={{ padding: "8px" }}>6h</th>
+                <th style={{ padding: "8px" }}>24h</th>
+              </tr>
+            </thead>
+            <tbody>
+              {allPredictions.map((p) => (
+                <tr key={p.location_id} style={{ borderBottom: "1px solid #1e293b" }}>
+                  <td style={{ padding: "8px", fontWeight: 600 }}>{p.city}</td>
+                  <td style={{ padding: "8px" }}>{p.forecasts ? `${p.forecasts["1h"]} µg/m³` : "—"}</td>
+                  <td style={{ padding: "8px" }}>{p.forecasts ? `${p.forecasts["6h"]} µg/m³` : "—"}</td>
+                  <td style={{ padding: "8px" }}>{p.forecasts ? `${p.forecasts["24h"]} µg/m³` : "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       </div>
     </div>
