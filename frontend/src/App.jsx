@@ -1,0 +1,233 @@
+import { useEffect, useState } from "react";
+import { MapContainer, TileLayer, CircleMarker, Popup } from "react-leaflet";
+import "leaflet/dist/leaflet.css";
+import {
+  ResponsiveContainer,
+  AreaChart,
+  Area,
+  XAxis,
+  YAxis,
+  Tooltip,
+  CartesianGrid,
+} from "recharts";
+import { Activity, AlertTriangle, Cpu, MapPin, Wind } from "lucide-react";
+
+const API_BASE = "http://localhost:8000/api";
+
+export default function App() {
+  const [locations, setLocations] = useState([]);
+  const [selectedLoc, setSelectedLoc] = useState("LOC003");
+  const [stations, setStations] = useState([]);
+  const [summary, setSummary] = useState([]);
+  const [trends, setTrends] = useState([]);
+  const [anomalies, setAnomalies] = useState([]);
+  const [prediction, setPrediction] = useState(null);
+  const [models, setModels] = useState([]);
+
+  useEffect(() => {
+    Promise.all([
+      fetch(`${API_BASE}/locations`).then((r) => r.json()),
+      fetch(`${API_BASE}/stations`).then((r) => r.json()),
+      fetch(`${API_BASE}/pollution/summary`).then((r) => r.json()),
+      fetch(`${API_BASE}/models`).then((r) => r.json()),
+    ])
+      .then(([locs, stas, sum, mods]) => {
+        setLocations(locs);
+        setStations(stas);
+        setSummary(sum);
+        setModels(mods);
+      })
+      .catch(console.error);
+  }, []);
+
+  useEffect(() => {
+    if (!selectedLoc) return;
+    Promise.all([
+      fetch(`${API_BASE}/pollution/trends/${selectedLoc}?limit=120`).then((r) => r.json()),
+      fetch(`${API_BASE}/anomalies?location_id=${selectedLoc}&limit=10`).then((r) => r.json()),
+      fetch(`${API_BASE}/predict/${selectedLoc}`, { method: "POST" }).then((r) => r.json()),
+    ])
+      .then(([tr, anom, pred]) => {
+        setTrends(
+          tr.map((d) => ({
+            ...d,
+            time: new Date(d.timestamp).toLocaleString([], {
+              month: "short",
+              day: "numeric",
+              hour: "2-digit",
+            }),
+          }))
+        );
+        setAnomalies(anom);
+        setPrediction(pred);
+      })
+      .catch(console.error);
+  }, [selectedLoc]);
+
+  const currentSummary = summary.find((s) => s._id === selectedLoc);
+  const xgbModel = models[0];
+
+  return (
+    <div style={{ minHeight: "100vh", background: "#0f172a", color: "#e2e8f0", padding: "24px", fontFamily: "system-ui, sans-serif" }}>
+      <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "24px", flexWrap: "wrap", gap: "12px" }}>
+        <div>
+          <h1 style={{ fontSize: "1.75rem", fontWeight: 700, margin: 0, color: "#38bdf8" }}>
+            EcoTrack
+          </h1>
+          <p style={{ margin: "4px 0 0", color: "#94a3b8", fontSize: "0.9rem" }}>
+            Geo-Temporal Environmental Intelligence &amp; PM2.5 Prediction Platform (MongoDB + ML)
+          </p>
+        </div>
+
+        <select
+          value={selectedLoc}
+          onChange={(e) => setSelectedLoc(e.target.value)}
+          style={{
+            background: "#1e293b",
+            color: "#f8fafc",
+            border: "1px solid #334155",
+            borderRadius: "8px",
+            padding: "8px 14px",
+            fontSize: "0.95rem",
+          }}
+        >
+          {locations.map((loc) => (
+            <option key={loc._id} value={loc._id}>
+              {loc.name}, {loc.state}
+            </option>
+          ))}
+        </select>
+      </header>
+
+      {/* KPI Cards */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "16px", marginBottom: "24px" }}>
+        <div style={cardStyle}>
+          <div style={cardHeader}><Wind size={18} color="#38bdf8" /> Latest PM2.5</div>
+          <div style={kpiValue}>{prediction ? `${prediction.latest_pm25} µg/m³` : "—"}</div>
+        </div>
+        <div style={cardStyle}>
+          <div style={cardHeader}><Cpu size={18} color="#a78bfa" /> Next-Hour Forecast (XGBoost)</div>
+          <div style={kpiValue}>{prediction ? `${prediction.predicted_next_hour_pm25} µg/m³` : "—"}</div>
+        </div>
+        <div style={cardStyle}>
+          <div style={cardHeader}><Activity size={18} color="#34d399" /> City Mean PM2.5</div>
+          <div style={kpiValue}>{currentSummary ? `${currentSummary.avg_pm25} µg/m³` : "—"}</div>
+        </div>
+        <div style={cardStyle}>
+          <div style={cardHeader}><AlertTriangle size={18} color="#fbbf24" /> Recent Anomalies</div>
+          <div style={kpiValue}>{anomalies.length}</div>
+        </div>
+      </div>
+
+      {/* Main Grid: Chart + Map */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(400px, 1fr))", gap: "20px", marginBottom: "24px" }}>
+        <div style={cardStyle}>
+          <h2 style={sectionTitle}>Hourly PM2.5 Trend</h2>
+          <div style={{ width: "100%", height: "300px" }}>
+            <ResponsiveContainer>
+              <AreaChart data={trends}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#334155" />
+                <XAxis dataKey="time" stroke="#94a3b8" tick={{ fontSize: 11 }} />
+                <YAxis stroke="#94a3b8" tick={{ fontSize: 11 }} />
+                <Tooltip contentStyle={{ background: "#1e293b", border: "1px solid #334155" }} />
+                <Area type="monotone" dataKey="avg_pm25" stroke="#38bdf8" fill="#0284c7" fillOpacity={0.3} />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+
+        <div style={cardStyle}>
+          <h2 style={sectionTitle}><MapPin size={16} style={{ display: "inline", marginRight: 6 }} />Monitoring Stations ({stations.length})</h2>
+          <div style={{ height: "300px", borderRadius: "8px", overflow: "hidden" }}>
+            <MapContainer center={[21.5, 78.0]} zoom={5} style={{ height: "100%", width: "100%" }}>
+              <TileLayer url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+              {stations.map((st) => {
+                const [lon, lat] = st.coordinates.coordinates;
+                const isSelected = st.location_id === selectedLoc;
+                return (
+                  <CircleMarker
+                    key={st._id}
+                    center={[lat, lon]}
+                    radius={isSelected ? 8 : 5}
+                    pathOptions={{ color: isSelected ? "#38bdf8" : "#f97316", fillOpacity: 0.8 }}
+                  >
+                    <Popup>
+                      <strong>{st.name}</strong><br />
+                      Source: {st.source}
+                    </Popup>
+                  </CircleMarker>
+                );
+              })}
+            </MapContainer>
+          </div>
+        </div>
+      </div>
+
+      {/* Bottom Grid: Anomalies + Model Metrics */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(400px, 1fr))", gap: "20px" }}>
+        <div style={cardStyle}>
+          <h2 style={sectionTitle}>Detected Pollution Anomalies (Isolation Forest)</h2>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.85rem" }}>
+            <thead>
+              <tr style={{ borderBottom: "1px solid #334155", textAlign: "left", color: "#94a3b8" }}>
+                <th style={{ padding: "8px" }}>Timestamp (UTC)</th>
+                <th style={{ padding: "8px" }}>Observed</th>
+                <th style={{ padding: "8px" }}>Severity</th>
+              </tr>
+            </thead>
+            <tbody>
+              {anomalies.slice(0, 6).map((a, idx) => (
+                <tr key={idx} style={{ borderBottom: "1px solid #1e293b" }}>
+                  <td style={{ padding: "8px" }}>{new Date(a.timestamp).toLocaleString()}</td>
+                  <td style={{ padding: "8px" }}>{a.observed_value} µg/m³</td>
+                  <td style={{ padding: "8px", color: a.severity === "high" ? "#f87171" : "#fbbf24" }}>{a.severity}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        <div style={cardStyle}>
+          <h2 style={sectionTitle}>ML Model Performance (Chronological Test Split)</h2>
+          {xgbModel ? (
+            <div style={{ fontSize: "0.9rem", lineHeight: 1.7 }}>
+              <div><strong>Model:</strong> {xgbModel.name} ({xgbModel.algorithm})</div>
+              <div><strong>MAE:</strong> {xgbModel.metrics.mae} µg/m³ | <strong>RMSE:</strong> {xgbModel.metrics.rmse} | <strong>R²:</strong> {xgbModel.metrics.r2}</div>
+            </div>
+          ) : (
+            <p style={{ color: "#94a3b8" }}>Loading model metrics...</p>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const cardStyle = {
+  background: "#1e293b",
+  border: "1px solid #334155",
+  borderRadius: "12px",
+  padding: "16px",
+};
+
+const cardHeader = {
+  display: "flex",
+  alignItems: "center",
+  gap: "8px",
+  fontSize: "0.85rem",
+  color: "#94a3b8",
+  marginBottom: "8px",
+};
+
+const kpiValue = {
+  fontSize: "1.5rem",
+  fontWeight: 700,
+  color: "#f8fafc",
+};
+
+const sectionTitle = {
+  fontSize: "1rem",
+  fontWeight: 600,
+  margin: "0 0 12px 0",
+  color: "#f1f5f9",
+};
