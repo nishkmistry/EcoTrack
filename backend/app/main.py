@@ -116,6 +116,70 @@ def get_models():
     return list(db.ml_models.find({}, {"trained_at": 0}))
 
 
+def get_cpcb_pm25_category(pm25: float) -> dict:
+    """Return Indian CPCB PM2.5 sub-index category & color."""
+    if pm25 <= 30:
+        return {"category": "Good", "color": "#22c55e"}
+    if pm25 <= 60:
+        return {"category": "Satisfactory", "color": "#84cc16"}
+    if pm25 <= 90:
+        return {"category": "Moderate", "color": "#eab308"}
+    if pm25 <= 120:
+        return {"category": "Poor", "color": "#f97316"}
+    if pm25 <= 250:
+        return {"category": "Very Poor", "color": "#ef4444"}
+    return {"category": "Severe", "color": "#991b1b"}
+
+
+@app.get("/api/hotspots")
+def get_hotspots():
+    """Run DBSCAN-style station clustering summary from MongoDB station averages."""
+    from sklearn.cluster import DBSCAN
+    from sklearn.preprocessing import StandardScaler
+
+    station_stats = list(
+        db.pollution_readings.aggregate(
+            [
+                {"$match": {"pollutant": "pm25"}},
+                {
+                    "$group": {
+                        "_id": "$metadata.station_id",
+                        "location_id": {"$first": "$metadata.location_id"},
+                        "avg_pm25": {"$avg": "$value"},
+                        "max_pm25": {"$max": "$value"},
+                    }
+                },
+            ]
+        )
+    )
+    stations = {s["_id"]: s for s in db.stations.find({})}
+    rows = []
+    for st in station_stats:
+        meta = stations.get(st["_id"])
+        if not meta:
+            continue
+        lon, lat = meta["coordinates"]["coordinates"]
+        avg_val = round(st["avg_pm25"], 2)
+        rows.append(
+            {
+                "station_id": st["_id"],
+                "name": meta["name"],
+                "location_id": st["location_id"],
+                "lat": lat,
+                "lon": lon,
+                "avg_pm25": avg_val,
+                "max_pm25": round(st["max_pm25"], 2),
+                **get_cpcb_pm25_category(avg_val),
+            }
+        )
+    if len(rows) >= 2:
+        X = np.array([[r["lat"], r["lon"], r["avg_pm25"]] for r in rows])
+        labels = DBSCAN(eps=0.8, min_samples=2).fit_predict(StandardScaler().fit_transform(X))
+        for r, lbl in zip(rows, labels):
+            r["cluster_id"] = int(lbl)
+    return sorted(rows, key=lambda x: x["avg_pm25"], reverse=True)
+
+
 @app.post("/api/predict/{location_id}")
 def predict_next_hour(location_id: str):
     if ml_bundle is None:
@@ -141,31 +205,44 @@ def predict_next_hour(location_id: str):
 
     vals = [r["value"] for r in recent_p]
     latest_ts = recent_p[0]["timestamp"]
-    hour = latest_ts.hour
-    feature_row = np.array(
-        [[
-            vals[0],
-            vals[min(2, len(vals) - 1)],
-            vals[min(5, len(vals) - 1)],
-            vals[-1],
-            float(np.mean(vals[:6])),
-            float(np.std(vals[:6])),
-            recent_w["temperature"],
-            recent_w["humidity"],
-            recent_w["wind_speed"],
-            recent_w["wind_direction"],
-            recent_w["precipitation"],
-            recent_w["pressure"],
-            float(np.sin(2 * np.pi * hour / 24.0)),
-            float(np.cos(2 * np.pi * hour / 24.0)),
-            latest_ts.weekday(),
-        ]]
-    )
-    pred = float(ml_bundle["model"].predict(feature_row)[0])
+
+    def _predict_step(lag_vals, step_hour):
+        row = np.array(
+            [[
+                lag_vals[0],
+                lag_vals[min(2, len(lag_vals) - 1)],
+                lag_vals[min(5, len(lag_vals) - 1)],
+                lag_vals[-1],
+                float(np.mean(lag_vals[:6])),
+                float(np.std(lag_vals[:6])),
+                recent_w["temperature"],
+                recent_w["humidity"],
+                recent_w["wind_speed"],
+                recent_w["wind_direction"],
+                recent_w["precipitation"],
+                recent_w["pressure"],
+                float(np.sin(2 * np.pi * step_hour / 24.0)),
+                float(np.cos(2 * np.pi * step_hour / 24.0)),
+                latest_ts.weekday(),
+            ]]
+        )
+        return max(0.0, float(ml_bundle["model"].predict(row)[0]))
+
+    # Iterative multi-horizon forecasts (1h, 6h, 24h)
+    sim_vals = list(vals)
+    forecasts = {}
+    for h in range(1, 25):
+        p_val = _predict_step(sim_vals, (latest_ts.hour + h) % 24)
+        sim_vals.insert(0, p_val)
+        if h in (1, 6, 24):
+            forecasts[f"{h}h"] = round(p_val, 2)
+
     return {
         "location_id": location_id,
         "latest_pm25": round(vals[0], 2),
-        "predicted_next_hour_pm25": round(max(0.0, pred), 2),
+        "latest_category": get_cpcb_pm25_category(vals[0]),
+        "predicted_next_hour_pm25": forecasts["1h"],
+        "forecasts": forecasts,
         "unit": "µg/m³",
         "model_id": "MODEL_PM25_XGB_V1",
     }

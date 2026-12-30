@@ -5,6 +5,8 @@ import {
   ResponsiveContainer,
   AreaChart,
   Area,
+  BarChart,
+  Bar,
   XAxis,
   YAxis,
   Tooltip,
@@ -17,7 +19,7 @@ const API_BASE = "http://localhost:8000/api";
 export default function App() {
   const [locations, setLocations] = useState([]);
   const [selectedLoc, setSelectedLoc] = useState("LOC003");
-  const [stations, setStations] = useState([]);
+  const [hotspots, setHotspots] = useState([]);
   const [summary, setSummary] = useState([]);
   const [trends, setTrends] = useState([]);
   const [anomalies, setAnomalies] = useState([]);
@@ -27,13 +29,13 @@ export default function App() {
   useEffect(() => {
     Promise.all([
       fetch(`${API_BASE}/locations`).then((r) => r.json()),
-      fetch(`${API_BASE}/stations`).then((r) => r.json()),
+      fetch(`${API_BASE}/hotspots`).then((r) => r.json()),
       fetch(`${API_BASE}/pollution/summary`).then((r) => r.json()),
       fetch(`${API_BASE}/models`).then((r) => r.json()),
     ])
-      .then(([locs, stas, sum, mods]) => {
+      .then(([locs, hs, sum, mods]) => {
         setLocations(locs);
-        setStations(stas);
+        setHotspots(hs);
         setSummary(sum);
         setModels(mods);
       })
@@ -100,14 +102,25 @@ export default function App() {
       </header>
 
       {/* KPI Cards */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "16px", marginBottom: "24px" }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "16px", marginBottom: "24px" }}>
         <div style={cardStyle}>
           <div style={cardHeader}><Wind size={18} color="#38bdf8" /> Latest PM2.5</div>
-          <div style={kpiValue}>{prediction ? `${prediction.latest_pm25} µg/m³` : "—"}</div>
+          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+            <span style={kpiValue}>{prediction ? `${prediction.latest_pm25} µg/m³` : "—"}</span>
+            {prediction?.latest_category && (
+              <span style={{ background: prediction.latest_category.color, color: "#0f172a", fontWeight: 700, fontSize: "0.75rem", padding: "2px 8px", borderRadius: "999px" }}>
+                {prediction.latest_category.category}
+              </span>
+            )}
+          </div>
         </div>
         <div style={cardStyle}>
-          <div style={cardHeader}><Cpu size={18} color="#a78bfa" /> Next-Hour Forecast (XGBoost)</div>
-          <div style={kpiValue}>{prediction ? `${prediction.predicted_next_hour_pm25} µg/m³` : "—"}</div>
+          <div style={cardHeader}><Cpu size={18} color="#a78bfa" /> XGBoost Forecasts (1h / 6h / 24h)</div>
+          <div style={kpiValue}>
+            {prediction?.forecasts
+              ? `${prediction.forecasts["1h"]} / ${prediction.forecasts["6h"]} / ${prediction.forecasts["24h"]}`
+              : "—"}
+          </div>
         </div>
         <div style={cardStyle}>
           <div style={cardHeader}><Activity size={18} color="#34d399" /> City Mean PM2.5</div>
@@ -119,7 +132,7 @@ export default function App() {
         </div>
       </div>
 
-      {/* Main Grid: Chart + Map */}
+      {/* Main Grid: Trend Chart + Hotspot Map */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(400px, 1fr))", gap: "20px", marginBottom: "24px" }}>
         <div style={cardStyle}>
           <h2 style={sectionTitle}>Hourly PM2.5 Trend</h2>
@@ -137,23 +150,23 @@ export default function App() {
         </div>
 
         <div style={cardStyle}>
-          <h2 style={sectionTitle}><MapPin size={16} style={{ display: "inline", marginRight: 6 }} />Monitoring Stations ({stations.length})</h2>
+          <h2 style={sectionTitle}><MapPin size={16} style={{ display: "inline", marginRight: 6 }} />DBSCAN Pollution Hotspots ({hotspots.length} Stations)</h2>
           <div style={{ height: "300px", borderRadius: "8px", overflow: "hidden" }}>
             <MapContainer center={[21.5, 78.0]} zoom={5} style={{ height: "100%", width: "100%" }}>
               <TileLayer url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
-              {stations.map((st) => {
-                const [lon, lat] = st.coordinates.coordinates;
+              {hotspots.map((st) => {
                 const isSelected = st.location_id === selectedLoc;
                 return (
                   <CircleMarker
-                    key={st._id}
-                    center={[lat, lon]}
-                    radius={isSelected ? 8 : 5}
-                    pathOptions={{ color: isSelected ? "#38bdf8" : "#f97316", fillOpacity: 0.8 }}
+                    key={st.station_id}
+                    center={[st.lat, st.lon]}
+                    radius={isSelected ? 9 : 6}
+                    pathOptions={{ color: st.color, fillColor: st.color, fillOpacity: 0.85 }}
                   >
                     <Popup>
                       <strong>{st.name}</strong><br />
-                      Source: {st.source}
+                      Avg PM2.5: {st.avg_pm25} µg/m³ ({st.category})<br />
+                      DBSCAN Cluster: {st.cluster_id}
                     </Popup>
                   </CircleMarker>
                 );
@@ -163,8 +176,23 @@ export default function App() {
         </div>
       </div>
 
-      {/* Bottom Grid: Anomalies + Model Metrics */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(400px, 1fr))", gap: "20px" }}>
+      {/* Bottom Grid: City Comparison + Anomalies + Model Metrics */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))", gap: "20px" }}>
+        <div style={cardStyle}>
+          <h2 style={sectionTitle}>City Mean PM2.5 Comparison</h2>
+          <div style={{ width: "100%", height: "230px" }}>
+            <ResponsiveContainer>
+              <BarChart data={summary}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#334155" />
+                <XAxis dataKey="city" stroke="#94a3b8" tick={{ fontSize: 11 }} />
+                <YAxis stroke="#94a3b8" tick={{ fontSize: 11 }} />
+                <Tooltip contentStyle={{ background: "#1e293b", border: "1px solid #334155" }} />
+                <Bar dataKey="avg_pm25" fill="#38bdf8" radius={[4, 4, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+
         <div style={cardStyle}>
           <h2 style={sectionTitle}>Detected Pollution Anomalies (Isolation Forest)</h2>
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.85rem" }}>
@@ -176,7 +204,7 @@ export default function App() {
               </tr>
             </thead>
             <tbody>
-              {anomalies.slice(0, 6).map((a, idx) => (
+              {anomalies.slice(0, 5).map((a, idx) => (
                 <tr key={idx} style={{ borderBottom: "1px solid #1e293b" }}>
                   <td style={{ padding: "8px" }}>{new Date(a.timestamp).toLocaleString()}</td>
                   <td style={{ padding: "8px" }}>{a.observed_value} µg/m³</td>
@@ -220,7 +248,7 @@ const cardHeader = {
 };
 
 const kpiValue = {
-  fontSize: "1.5rem",
+  fontSize: "1.35rem",
   fontWeight: 700,
   color: "#f8fafc",
 };
