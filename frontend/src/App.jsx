@@ -27,6 +27,27 @@ export default function App() {
   const [allPredictions, setAllPredictions] = useState([]);
   const [models, setModels] = useState([]);
   const [apiError, setApiError] = useState(null);
+  const [cityQuery, setCityQuery] = useState("");
+  const [addingCity, setAddingCity] = useState(false);
+
+  const handleAddCity = async (e) => {
+    e.preventDefault();
+    if (!cityQuery.trim()) return;
+    setAddingCity(true);
+    try {
+      const res = await fetch(`${API_BASE}/locations/add?name=${encodeURIComponent(cityQuery.trim())}`, { method: "POST" });
+      if (!res.ok) throw new Error("City not found");
+      const data = await res.json();
+      setLocations((prev) => (prev.some((l) => l._id === data.location._id) ? prev : [...prev, data.location]));
+      setAllPredictions((prev) => [data.forecast, ...prev.filter((p) => p.location_id !== data.location._id)]);
+      setSelectedLoc(data.location._id);
+      setCityQuery("");
+    } catch (err) {
+      setApiError(err.message);
+    } finally {
+      setAddingCity(false);
+    }
+  };
 
   useEffect(() => {
     Promise.all([
@@ -96,24 +117,58 @@ export default function App() {
           </div>
         </div>
 
-        <select
-          value={selectedLoc}
-          onChange={(e) => setSelectedLoc(e.target.value)}
-          style={{
-            background: "#1e293b",
-            color: "#f8fafc",
-            border: "1px solid #334155",
-            borderRadius: "8px",
-            padding: "8px 14px",
-            fontSize: "0.95rem",
-          }}
-        >
-          {locations.map((loc) => (
-            <option key={loc._id} value={loc._id}>
-              {loc.name}, {loc.state}
-            </option>
-          ))}
-        </select>
+        <div style={{ display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap" }}>
+          <form onSubmit={handleAddCity} style={{ display: "flex", gap: "6px" }}>
+            <input
+              type="text"
+              placeholder="Add any city (e.g. Pune)..."
+              value={cityQuery}
+              onChange={(e) => setCityQuery(e.target.value)}
+              style={{
+                background: "#1e293b",
+                color: "#f8fafc",
+                border: "1px solid #334155",
+                borderRadius: "8px",
+                padding: "8px 12px",
+                fontSize: "0.9rem",
+              }}
+            />
+            <button
+              type="submit"
+              disabled={addingCity}
+              style={{
+                background: "#0284c7",
+                color: "#fff",
+                border: "none",
+                borderRadius: "8px",
+                padding: "8px 14px",
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              {addingCity ? "Adding..." : "Add & Forecast"}
+            </button>
+          </form>
+
+          <select
+            value={selectedLoc}
+            onChange={(e) => setSelectedLoc(e.target.value)}
+            style={{
+              background: "#1e293b",
+              color: "#f8fafc",
+              border: "1px solid #334155",
+              borderRadius: "8px",
+              padding: "8px 14px",
+              fontSize: "0.95rem",
+            }}
+          >
+            {locations.map((loc) => (
+              <option key={loc._id} value={loc._id}>
+                {loc.name}, {loc.state}
+              </option>
+            ))}
+          </select>
+        </div>
       </header>
 
       {apiError && (

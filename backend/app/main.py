@@ -271,3 +271,34 @@ def predict_all_cities():
         except Exception as exc:
             results.append({"location_id": loc["_id"], "city": loc["name"], "error": str(exc)})
     return results
+
+
+@app.post("/api/locations/add")
+def add_city_and_forecast(name: str = Query(..., min_length=2)):
+    """Geocode any city via Open-Meteo Geocoding API, save to MongoDB locations, and return CAMS forecast."""
+    geo_resp = requests.get(
+        "https://geocoding-api.open-meteo.com/v1/search",
+        params={"name": name, "count": 1, "language": "en", "format": "json"},
+        timeout=15,
+    )
+    geo_resp.raise_for_status()
+    results = geo_resp.json().get("results", [])
+    if not results:
+        raise HTTPException(status_code=404, detail=f"City '{name}' not found.")
+
+    place = results[0]
+    loc_id = f"LOC_{place['id']}"
+    doc = {
+        "_id": loc_id,
+        "name": place["name"],
+        "state": place.get("admin1", ""),
+        "country": place.get("country", ""),
+        "coordinates": {"type": "Point", "coordinates": [float(place["longitude"]), float(place["latitude"])]},
+        "region_type": "city",
+        "created_at": datetime.now(timezone.utc),
+    }
+    db.locations.update_one({"_id": loc_id}, {"$set": doc}, upsert=True)
+    forecast = predict_next_hour(loc_id)
+    forecast["city"] = doc["name"]
+    forecast["state"] = doc["state"]
+    return {"location": doc, "forecast": forecast}
