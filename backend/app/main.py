@@ -4,10 +4,12 @@ Exposes MongoDB geo-temporal queries, summaries, anomalies, and ML predictions.
 """
 
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
-import joblib
+from uuid import uuid4
 import numpy as np
+import requests
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -22,10 +24,9 @@ MONGODB_DB = os.getenv("MONGODB_DB", "ecotrack")
 client = MongoClient(MONGODB_URI, serverSelectionTimeoutMS=5000)
 db = client[MONGODB_DB]
 
-MODEL_PATH = BASE_DIR / "ml" / "saved_models" / "pm25_xgboost.joblib"
-ml_bundle = joblib.load(MODEL_PATH) if MODEL_PATH.exists() else None
+CAMS_AIR_QUALITY_URL = "https://air-quality-api.open-meteo.com/v1/air-quality"
 
-app = FastAPI(title="EcoTrack API", version="1.0.0")
+app = FastAPI(title="EcoTrack API", version="2.0.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -39,7 +40,7 @@ app.add_middleware(
 @app.get("/api/health")
 def health():
     client.admin.command("ping")
-    return {"status": "ok", "database": MONGODB_DB, "model_loaded": ml_bundle is not None}
+    return {"status": "ok", "database": MONGODB_DB, "forecast_provider": "Copernicus CAMS"}
 
 
 @app.get("/api/locations")
@@ -182,67 +183,75 @@ def get_hotspots():
 
 @app.post("/api/predict/{location_id}")
 def predict_next_hour(location_id: str):
-    if ml_bundle is None:
-        raise HTTPException(status_code=503, detail="ML model not loaded.")
+    """Fetch Copernicus CAMS operational PM2.5 forecast and store in MongoDB predictions."""
+    loc = db.locations.find_one({"_id": location_id})
+    if not loc:
+        raise HTTPException(status_code=404, detail="Location not found.")
 
-    recent_p = list(
-        db.pollution_readings.find(
-            {"metadata.location_id": location_id, "pollutant": "pm25"},
-            {"_id": 0, "timestamp": 1, "value": 1},
-        )
-        .sort("timestamp", -1)
-        .limit(24)
+    lon, lat = loc["coordinates"]["coordinates"]
+    resp = requests.get(
+        CAMS_AIR_QUALITY_URL,
+        params={"latitude": lat, "longitude": lon, "hourly": "pm2_5", "timezone": "UTC", "forecast_days": 2},
+        timeout=15,
     )
-    if len(recent_p) < 6:
-        raise HTTPException(status_code=404, detail="Insufficient recent PM2.5 readings for prediction.")
+    resp.raise_for_status()
+    hourly = resp.json().get("hourly", {})
+    times = hourly.get("time", [])
+    values = hourly.get("pm2_5", [])
+    if not times or not values:
+        raise HTTPException(status_code=502, detail="Copernicus CAMS forecast unavailable.")
 
-    recent_w = db.weather_readings.find_one(
-        {"metadata.location_id": location_id},
+    now = datetime.now(timezone.utc)
+    # Find next 1h, 6h, 24h indices
+    idx_1h = min(1, len(values) - 1)
+    idx_6h = min(6, len(values) - 1)
+    idx_24h = min(24, len(values) - 1)
+
+    forecasts = {
+        "1h": round(float(values[idx_1h] or 0.0), 2),
+        "6h": round(float(values[idx_6h] or 0.0), 2),
+        "24h": round(float(values[idx_24h] or 0.0), 2),
+    }
+
+    recent_p = db.pollution_readings.find_one(
+        {"metadata.location_id": location_id, "pollutant": "pm25"},
         sort=[("timestamp", -1)],
     )
-    if not recent_w:
-        raise HTTPException(status_code=404, detail="No weather readings found for location.")
+    latest_pm25 = round(float(recent_p["value"]), 2) if recent_p else forecasts["1h"]
 
-    vals = [r["value"] for r in recent_p]
-    latest_ts = recent_p[0]["timestamp"]
-
-    def _predict_step(lag_vals, step_hour):
-        row = np.array(
-            [[
-                lag_vals[0],
-                lag_vals[min(2, len(lag_vals) - 1)],
-                lag_vals[min(5, len(lag_vals) - 1)],
-                lag_vals[-1],
-                float(np.mean(lag_vals[:6])),
-                float(np.std(lag_vals[:6])),
-                recent_w["temperature"],
-                recent_w["humidity"],
-                recent_w["wind_speed"],
-                recent_w["wind_direction"],
-                recent_w["precipitation"],
-                recent_w["pressure"],
-                float(np.sin(2 * np.pi * step_hour / 24.0)),
-                float(np.cos(2 * np.pi * step_hour / 24.0)),
-                latest_ts.weekday(),
-            ]]
-        )
-        return max(0.0, float(ml_bundle["model"].predict(row)[0]))
-
-    # Iterative multi-horizon forecasts (1h, 6h, 24h)
-    sim_vals = list(vals)
-    forecasts = {}
-    for h in range(1, 25):
-        p_val = _predict_step(sim_vals, (latest_ts.hour + h) % 24)
-        sim_vals.insert(0, p_val)
-        if h in (1, 6, 24):
-            forecasts[f"{h}h"] = round(p_val, 2)
+    pred_doc = {
+        "_id": f"PRED_{location_id}_{uuid4().hex[:8].upper()}",
+        "location_id": location_id,
+        "target": "pm25",
+        "predicted_value": forecasts["1h"],
+        "unit": "µg/m³",
+        "forecast_generated_at": now,
+        "forecast_for": datetime.fromisoformat(times[idx_1h]).replace(tzinfo=timezone.utc),
+        "model": {
+            "name": "CAMS",
+            "provider": "Copernicus",
+            "version": "operational-cams-global",
+            "resolution": "0.4_degree",
+            "forecast_type": "operational",
+        },
+        "source": {
+            "dataset": "CAMS Global Forecast",
+            "retrieval_timestamp": now,
+        },
+        "validation": {
+            "actual_value": None,
+            "absolute_error": None,
+        },
+    }
+    db.predictions.insert_one(pred_doc)
 
     return {
         "location_id": location_id,
-        "latest_pm25": round(vals[0], 2),
-        "latest_category": get_cpcb_pm25_category(vals[0]),
+        "latest_pm25": latest_pm25,
+        "latest_category": get_cpcb_pm25_category(latest_pm25),
         "predicted_next_hour_pm25": forecasts["1h"],
         "forecasts": forecasts,
         "unit": "µg/m³",
-        "model_id": "MODEL_PM25_XGB_V1",
+        "model": pred_doc["model"],
+        "source": {"dataset": "CAMS Global Forecast"},
     }

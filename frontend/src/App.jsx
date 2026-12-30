@@ -71,14 +71,21 @@ export default function App() {
 
   return (
     <div style={{ minHeight: "100vh", background: "#0f172a", color: "#e2e8f0", padding: "24px", fontFamily: "system-ui, sans-serif" }}>
-      <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "24px", flexWrap: "wrap", gap: "12px" }}>
+      <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "20px", flexWrap: "wrap", gap: "12px" }}>
         <div>
-          <h1 style={{ fontSize: "1.75rem", fontWeight: 700, margin: 0, color: "#38bdf8" }}>
+          <h1 style={{ fontSize: "1.85rem", fontWeight: 800, margin: 0, background: "linear-gradient(90deg, #38bdf8, #818cf8)", WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent" }}>
             EcoTrack
           </h1>
-          <p style={{ margin: "4px 0 0", color: "#94a3b8", fontSize: "0.9rem" }}>
-            Geo-Temporal Environmental Intelligence &amp; PM2.5 Prediction Platform (MongoDB + ML)
+          <p style={{ margin: "4px 0 8px", color: "#94a3b8", fontSize: "0.9rem" }}>
+            Geo-Temporal Environmental Intelligence &amp; Copernicus CAMS Forecasting (MongoDB + ML)
           </p>
+          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+            {["OpenAQ v3", "NASA POWER", "Open-Meteo ERA5", "Copernicus CAMS 0.4°"].map((src) => (
+              <span key={src} style={{ fontSize: "0.72rem", padding: "3px 10px", borderRadius: "999px", background: "rgba(56, 189, 248, 0.12)", color: "#7dd3fc", border: "1px solid rgba(56, 189, 248, 0.25)" }}>
+                ● {src}
+              </span>
+            ))}
+          </div>
         </div>
 
         <select
@@ -115,7 +122,7 @@ export default function App() {
           </div>
         </div>
         <div style={cardStyle}>
-          <div style={cardHeader}><Cpu size={18} color="#a78bfa" /> XGBoost Forecasts (1h / 6h / 24h)</div>
+          <div style={cardHeader}><Cpu size={18} color="#a78bfa" /> Copernicus CAMS (1h / 6h / 24h)</div>
           <div style={kpiValue}>
             {prediction?.forecasts
               ? `${prediction.forecasts["1h"]} / ${prediction.forecasts["6h"]} / ${prediction.forecasts["24h"]}`

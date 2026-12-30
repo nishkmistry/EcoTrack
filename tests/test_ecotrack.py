@@ -38,7 +38,7 @@ class TestEcoTrack(unittest.TestCase):
     def test_api_handlers(self):
         h = health()
         self.assertEqual(h["status"], "ok")
-        self.assertTrue(h["model_loaded"])
+        self.assertEqual(h["forecast_provider"], "Copernicus CAMS")
 
         locs = get_locations()
         self.assertEqual(len(locs), 6)

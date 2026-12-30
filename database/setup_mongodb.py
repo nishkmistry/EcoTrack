@@ -85,12 +85,20 @@ def create_collections(db):
         "predictions": {
             "$jsonSchema": {
                 "bsonType": "object",
-                "required": ["location_id", "target", "forecast_for", "predicted_value", "model_id"],
+                "required": ["location_id", "target", "forecast_for", "predicted_value", "model", "source"],
                 "properties": {
                     "location_id": {"bsonType": "string"},
                     "target": {"bsonType": "string"},
                     "predicted_value": {"bsonType": ["double", "int"]},
-                    "model_id": {"bsonType": "string"},
+                    "unit": {"bsonType": "string"},
+                    "model": {
+                        "bsonType": "object",
+                        "required": ["name", "provider", "resolution", "forecast_type"],
+                    },
+                    "source": {
+                        "bsonType": "object",
+                        "required": ["dataset", "retrieval_timestamp"],
+                    },
                 },
             }
         },
