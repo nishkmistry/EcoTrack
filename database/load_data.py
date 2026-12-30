@@ -46,6 +46,14 @@ def load_data_sources(db):
             "role": "Hourly meteorological reanalysis features",
             "updated_at": now,
         },
+        {
+            "_id": "SRC_NASA_POWER",
+            "name": "NASA POWER",
+            "dataset": "MERRA2",
+            "url": "https://power.larc.nasa.gov/api/temporal/daily/point",
+            "role": "Supplementary daily meteorological reanalysis",
+            "updated_at": now,
+        },
     ]
     ops = [UpdateOne({"_id": s["_id"]}, {"$set": s}, upsert=True) for s in sources]
     db.data_sources.bulk_write(ops)
@@ -130,7 +138,7 @@ def load_stations_and_pollution(db, pm25_csv: Path) -> int:
     return len(records)
 
 
-def load_weather(db, weather_csv: Path) -> int:
+def load_weather(db, weather_csv: Path, nasa_csv: Path | None = None) -> int:
     df = pd.read_csv(weather_csv)
     df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True)
 
@@ -157,6 +165,28 @@ def load_weather(db, weather_csv: Path) -> int:
             }
         )
 
+    if nasa_csv is not None and nasa_csv.exists():
+        df_nasa = pd.read_csv(nasa_csv)
+        df_nasa["timestamp"] = pd.to_datetime(df_nasa["timestamp"], utc=True)
+        for row in df_nasa.itertuples(index=False):
+            records.append(
+                {
+                    "timestamp": row.timestamp.to_pydatetime(),
+                    "metadata": {
+                        "location_id": str(row.location_id),
+                        "source": "NASA POWER",
+                        "dataset": "MERRA2",
+                    },
+                    "temperature": float(row.temperature),
+                    "humidity": float(row.humidity),
+                    "wind_speed": float(row.wind_speed),
+                    "wind_direction": float(row.wind_direction),
+                    "precipitation": float(row.precipitation),
+                    "pressure": float(row.pressure),
+                    "is_model_reanalysis": True,
+                }
+            )
+
     batch_size = 5000
     for i in range(0, len(records), batch_size):
         db.weather_readings.insert_many(records[i : i + batch_size], ordered=False)
@@ -170,11 +200,12 @@ def main():
 
     pm25_csv = BASE_DIR / "data" / "processed" / "openaq_pm25_2026-11-01_2026-12-25.csv"
     weather_csv = BASE_DIR / "data" / "processed" / "openmeteo_weather_2026-11-01_2026-12-25.csv"
+    nasa_csv = BASE_DIR / "data" / "processed" / "nasa_power_weather_2026-11-01_2026-12-25.csv"
 
     load_data_sources(db)
     load_locations(db)
     p_count = load_stations_and_pollution(db, pm25_csv)
-    w_count = load_weather(db, weather_csv)
+    w_count = load_weather(db, weather_csv, nasa_csv)
 
     db.ingestion_jobs.insert_one(
         {
