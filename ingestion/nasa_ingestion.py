@@ -4,6 +4,7 @@ Fetches historical daily meteorological data from NASA POWER API
 for target Indian cities and saves raw JSON + processed CSV with provenance.
 """
 
+import argparse
 import json
 import os
 from datetime import datetime, timezone
@@ -11,17 +12,19 @@ from pathlib import Path
 import requests
 import pandas as pd
 
-TARGET_CITIES = {
-    "LOC001": {"name": "Surat", "state": "Gujarat", "lat": 21.1702, "lon": 72.8311},
-    "LOC002": {"name": "Ahmedabad", "state": "Gujarat", "lat": 23.0225, "lon": 72.5714},
-    "LOC003": {"name": "Delhi", "state": "Delhi", "lat": 28.6139, "lon": 77.2090},
-    "LOC004": {"name": "Mumbai", "state": "Maharashtra", "lat": 19.0760, "lon": 72.8777},
-    "LOC005": {"name": "Bengaluru", "state": "Karnataka", "lat": 12.9716, "lon": 77.5946},
-    "LOC006": {"name": "Chennai", "state": "Tamil Nadu", "lat": 13.0827, "lon": 80.2707},
-}
-
 NASA_PARAMS = ["T2M", "RH2M", "WS10M", "WD10M", "PRECTOTCORR", "PS"]
 NASA_POWER_URL = "https://power.larc.nasa.gov/api/temporal/daily/point"
+GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
+
+
+def geocode_city(city_name: str) -> dict:
+    resp = requests.get(GEOCODE_URL, params={"name": city_name, "count": 1, "language": "en", "format": "json"}, timeout=15)
+    resp.raise_for_status()
+    results = resp.json().get("results", [])
+    if not results:
+        raise ValueError(f"City '{city_name}' not found.")
+    p = results[0]
+    return {"id": f"LOC_{p['id']}", "name": p["name"], "state": p.get("admin1", ""), "lat": float(p["latitude"]), "lon": float(p["longitude"])}
 
 
 def fetch_nasa_power_daily(
@@ -82,6 +85,10 @@ def fetch_nasa_power_daily(
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Fetch NASA POWER daily weather for any city.")
+    parser.add_argument("--city", nargs="+", required=True, help="City name(s) to fetch")
+    args = parser.parse_args()
+
     start_date = os.getenv("ECOTRACK_START_DATE", "2026-11-01")
     end_date = os.getenv("ECOTRACK_END_DATE", "2026-12-25")
 
@@ -91,7 +98,9 @@ def main():
     processed_dir.mkdir(parents=True, exist_ok=True)
 
     all_dfs = []
-    for loc_id, info in TARGET_CITIES.items():
+    for city_name in args.city:
+        info = geocode_city(city_name)
+        loc_id = info["id"]
         print(f"Fetching NASA POWER data for {info['name']} ({loc_id})...")
         df = fetch_nasa_power_daily(loc_id, info, start_date, end_date, raw_dir)
         print(f"  -> {len(df)} daily records retrieved.")

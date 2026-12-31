@@ -4,21 +4,13 @@ Fetches hourly meteorological data (ERA5 reanalysis) for target Indian cities
 and saves raw JSON/CSV with provenance metadata.
 """
 
+import argparse
 import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
 import requests
 import pandas as pd
-
-TARGET_CITIES = {
-    "LOC001": {"name": "Surat", "state": "Gujarat", "lat": 21.1702, "lon": 72.8311},
-    "LOC002": {"name": "Ahmedabad", "state": "Gujarat", "lat": 23.0225, "lon": 72.5714},
-    "LOC003": {"name": "Delhi", "state": "Delhi", "lat": 28.6139, "lon": 77.2090},
-    "LOC004": {"name": "Mumbai", "state": "Maharashtra", "lat": 19.0760, "lon": 72.8777},
-    "LOC005": {"name": "Bengaluru", "state": "Karnataka", "lat": 12.9716, "lon": 77.5946},
-    "LOC006": {"name": "Chennai", "state": "Tamil Nadu", "lat": 13.0827, "lon": 80.2707},
-}
 
 HOURLY_VARS = [
     "temperature_2m",
@@ -85,6 +77,10 @@ def fetch_openmeteo_hourly(
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Fetch Open-Meteo hourly weather for any city.")
+    parser.add_argument("--city", nargs="+", required=True, help="City name(s) to fetch")
+    args = parser.parse_args()
+
     start_date = os.getenv("ECOTRACK_START_DATE", "2026-11-01")
     end_date = os.getenv("ECOTRACK_END_DATE", "2026-12-25")
 
@@ -94,7 +90,14 @@ def main():
     processed_dir.mkdir(parents=True, exist_ok=True)
 
     all_dfs = []
-    for loc_id, info in TARGET_CITIES.items():
+    for city_name in args.city:
+        geo = requests.get("https://geocoding-api.open-meteo.com/v1/search", params={"name": city_name, "count": 1, "language": "en", "format": "json"}, timeout=15).json().get("results", [])
+        if not geo:
+            print(f"City '{city_name}' not found, skipping.")
+            continue
+        p = geo[0]
+        loc_id = f"LOC_{p['id']}"
+        info = {"name": p["name"], "state": p.get("admin1", ""), "lat": float(p["latitude"]), "lon": float(p["longitude"])}
         print(f"Fetching Open-Meteo data for {info['name']} ({loc_id})...")
         df = fetch_openmeteo_hourly(loc_id, info, start_date, end_date, raw_dir)
         print(f"  -> {len(df)} hourly records retrieved.")
