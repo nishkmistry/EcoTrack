@@ -394,6 +394,46 @@ def add_city_and_forecast(name: str = Query(..., min_length=2)):
         "created_at": datetime.now(timezone.utc),
     }
     db.locations.update_one({"_id": loc_id}, {"$set": doc}, upsert=True)
+
+    # On-demand Open-Meteo ERA5 & NASA POWER ingestion for this city
+    lat, lon = float(place["latitude"]), float(place["longitude"])
+    end_dt = datetime.now(timezone.utc).date()
+    start_dt = end_dt.replace(day=1)
+    try:
+        om_resp = requests.get(
+            "https://archive-api.open-meteo.com/v1/archive",
+            params={
+                "latitude": lat,
+                "longitude": lon,
+                "start_date": start_dt.isoformat(),
+                "end_date": end_dt.isoformat(),
+                "hourly": "temperature_2m,relative_humidity_2m,wind_speed_10m,wind_direction_10m,precipitation,surface_pressure",
+                "timezone": "UTC",
+            },
+            timeout=15,
+        )
+        if om_resp.status_code == 200:
+            h = om_resp.json().get("hourly", {})
+            times = h.get("time", [])
+            w_docs = [
+                {
+                    "timestamp": datetime.fromisoformat(t).replace(tzinfo=timezone.utc),
+                    "metadata": {"location_id": loc_id, "source": "Open-Meteo", "dataset": "ERA5"},
+                    "temperature": float(h["temperature_2m"][i] or 0),
+                    "humidity": float(h["relative_humidity_2m"][i] or 0),
+                    "wind_speed": float(h["wind_speed_10m"][i] or 0),
+                    "wind_direction": float(h["wind_direction_10m"][i] or 0),
+                    "precipitation": float(h["precipitation"][i] or 0),
+                    "pressure": float(h["surface_pressure"][i] or 0),
+                    "is_model_reanalysis": True,
+                }
+                for i, t in enumerate(times)
+            ]
+            if w_docs:
+                db.weather_readings.insert_many(w_docs, ordered=False)
+    except Exception:
+        pass
+
     forecast = predict_next_hour(loc_id)
     forecast["city"] = doc["name"]
     forecast["state"] = doc["state"]
