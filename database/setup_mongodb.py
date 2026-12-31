@@ -121,7 +121,6 @@ def create_collections(db):
         "stations",
         "data_sources",
         "ingestion_jobs",
-        "ml_models",
         "predictions",
         "anomalies",
         "pollution_summaries",

@@ -16,16 +16,26 @@ import { Activity, AlertTriangle, Cpu, MapPin, Wind } from "lucide-react";
 
 const API_BASE = "http://localhost:8000/api";
 
+const POLLUTANT_OPTIONS = [
+  { key: "pm25", label: "PM2.5" },
+  { key: "pm10", label: "PM10" },
+  { key: "no2", label: "NO₂" },
+  { key: "so2", label: "SO₂" },
+  { key: "co", label: "CO" },
+  { key: "o3", label: "O₃" },
+];
+
 export default function App() {
   const [locations, setLocations] = useState([]);
   const [selectedLoc, setSelectedLoc] = useState("LOC003");
+  const [selectedPollutant, setSelectedPollutant] = useState("pm25");
+  const [latestPollutants, setLatestPollutants] = useState([]);
   const [hotspots, setHotspots] = useState([]);
   const [summary, setSummary] = useState([]);
   const [trends, setTrends] = useState([]);
   const [anomalies, setAnomalies] = useState([]);
   const [prediction, setPrediction] = useState(null);
   const [allPredictions, setAllPredictions] = useState([]);
-  const [models, setModels] = useState([]);
   const [apiError, setApiError] = useState(null);
   const [cityQuery, setCityQuery] = useState("");
   const [addingCity, setAddingCity] = useState(false);
@@ -54,14 +64,12 @@ export default function App() {
       fetch(`${API_BASE}/locations`).then((r) => r.json()),
       fetch(`${API_BASE}/hotspots`).then((r) => r.json()),
       fetch(`${API_BASE}/pollution/summary`).then((r) => r.json()),
-      fetch(`${API_BASE}/models`).then((r) => r.json()),
       fetch(`${API_BASE}/predictions/all`).then((r) => r.json()),
     ])
-      .then(([locs, hs, sum, mods, allPreds]) => {
+      .then(([locs, hs, sum, allPreds]) => {
         setLocations(locs);
         setHotspots(hs);
         setSummary(sum);
-        setModels(mods);
         setAllPredictions(allPreds);
         setApiError(null);
       })
@@ -74,11 +82,12 @@ export default function App() {
   useEffect(() => {
     if (!selectedLoc) return;
     Promise.all([
-      fetch(`${API_BASE}/pollution/trends/${selectedLoc}?limit=120`).then((r) => r.json()),
+      fetch(`${API_BASE}/pollution/trends/${selectedLoc}?pollutant=${selectedPollutant}&limit=120`).then((r) => r.json()),
+      fetch(`${API_BASE}/pollution/latest/${selectedLoc}`).then((r) => r.json()),
       fetch(`${API_BASE}/anomalies?location_id=${selectedLoc}&limit=10`).then((r) => r.json()),
       fetch(`${API_BASE}/predict/${selectedLoc}`, { method: "POST" }).then((r) => r.json()),
     ])
-      .then(([tr, anom, pred]) => {
+      .then(([tr, latest, anom, pred]) => {
         setTrends(
           tr.map((d) => ({
             ...d,
@@ -89,14 +98,17 @@ export default function App() {
             }),
           }))
         );
+        setLatestPollutants(Array.isArray(latest) ? latest : []);
         setAnomalies(anom);
         setPrediction(pred);
       })
       .catch(console.error);
-  }, [selectedLoc]);
+  }, [selectedLoc, selectedPollutant]);
+
+  const activePollutantLabel =
+    POLLUTANT_OPTIONS.find((p) => p.key === selectedPollutant)?.label || selectedPollutant.toUpperCase();
 
   const currentSummary = summary.find((s) => s._id === selectedLoc);
-  const xgbModel = models[0];
 
   return (
     <div style={{ minHeight: "100vh", background: "#0f172a", color: "#e2e8f0", padding: "24px", fontFamily: "system-ui, sans-serif" }}>
@@ -208,10 +220,58 @@ export default function App() {
         </div>
       </div>
 
+      {/* Latest Multi-Pollutant Readings */}
+      {latestPollutants.length > 0 && (
+        <div style={{ ...cardStyle, marginBottom: "24px" }}>
+          <h2 style={sectionTitle}>Latest Observed Pollutants (OpenAQ v3)</h2>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: "12px" }}>
+            {latestPollutants.map((item) => {
+              const label = POLLUTANT_OPTIONS.find((p) => p.key === item.pollutant)?.label || item.pollutant.toUpperCase();
+              return (
+                <div
+                  key={item.pollutant}
+                  onClick={() => setSelectedPollutant(item.pollutant)}
+                  style={{
+                    background: selectedPollutant === item.pollutant ? "rgba(56, 189, 248, 0.15)" : "#0f172a",
+                    border: `1px solid ${selectedPollutant === item.pollutant ? "#38bdf8" : "#334155"}`,
+                    borderRadius: "8px",
+                    padding: "10px 12px",
+                    cursor: "pointer",
+                  }}
+                >
+                  <div style={{ fontSize: "0.75rem", color: "#94a3b8" }}>{label}</div>
+                  <div style={{ fontSize: "1.1rem", fontWeight: 700, color: "#f8fafc" }}>
+                    {item.value} <span style={{ fontSize: "0.75rem", fontWeight: 400, color: "#94a3b8" }}>{item.unit}</span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Main Grid: Trend Chart + Hotspot Map */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(400px, 1fr))", gap: "20px", marginBottom: "24px" }}>
         <div style={cardStyle}>
-          <h2 style={sectionTitle}>Hourly PM2.5 Trend</h2>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px", gap: "8px" }}>
+            <h2 style={{ ...sectionTitle, margin: 0 }}>Hourly {activePollutantLabel} Trend</h2>
+            <select
+              value={selectedPollutant}
+              onChange={(e) => setSelectedPollutant(e.target.value)}
+              style={{
+                background: "#0f172a",
+                color: "#f8fafc",
+                border: "1px solid #334155",
+                borderRadius: "6px",
+                padding: "4px 8px",
+                fontSize: "0.85rem",
+              }}
+            >
+              {POLLUTANT_OPTIONS.map((opt) => (
+                <option key={opt.key} value={opt.key}>{opt.label}</option>
+              ))}
+            </select>
+          </div>
           <div style={{ width: "100%", height: "300px" }}>
             <ResponsiveContainer>
               <AreaChart data={trends}>
@@ -219,7 +279,7 @@ export default function App() {
                 <XAxis dataKey="time" stroke="#94a3b8" tick={{ fontSize: 11 }} />
                 <YAxis stroke="#94a3b8" tick={{ fontSize: 11 }} />
                 <Tooltip contentStyle={{ background: "#1e293b", border: "1px solid #334155" }} />
-                <Area type="monotone" dataKey="avg_pm25" stroke="#38bdf8" fill="#0284c7" fillOpacity={0.3} />
+                <Area type="monotone" dataKey="avg_value" stroke="#38bdf8" fill="#0284c7" fillOpacity={0.3} />
               </AreaChart>
             </ResponsiveContainer>
           </div>

@@ -1,16 +1,24 @@
-# React + Vite
+# EcoTrack Frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+React (Vite) dashboard for EcoTrack. Visualizes MongoDB geo-temporal pollution data,
+DBSCAN hotspots, Isolation Forest anomalies, and Copernicus CAMS PM2.5 forecasts.
 
-Currently, two official plugins are available:
+## Stack
+- **React 19** + **Vite**
+- **react-leaflet** + Leaflet (hotspot map)
+- **Recharts** (trends & city comparison)
+- **lucide-react** (icons)
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+## Run
 
-## React Compiler
+```powershell
+npm.cmd install
+npm.cmd run dev
+```
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+The dev server proxies to the FastAPI backend at `http://localhost:8000` (see the
+`API_BASE` constant in `src/App.jsx`). Start the backend first with:
 
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and Oxlint's TypeScript related rules in your project.
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --reload --port 8000
+```

@@ -18,7 +18,6 @@ class TestEcoTrack(unittest.TestCase):
         self.assertGreater(self.db.pollution_readings.count_documents({}), 18000)
         self.assertGreater(self.db.weather_readings.count_documents({}), 7000)
         self.assertGreater(self.db.anomalies.count_documents({}), 0)
-        self.assertGreaterEqual(self.db.ml_models.count_documents({}), 1)
 
     def test_geospatial_near_query(self):
         near_surat = list(

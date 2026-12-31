@@ -78,19 +78,26 @@ def load_locations(db):
     print(f"Upserted {len(ops)} locations.")
 
 
-def load_stations_and_pollution(db, pm25_csv: Path) -> int:
-    df = pd.read_csv(pm25_csv)
+def load_stations_and_pollution(db, pollution_csv: Path) -> int:
+    df = pd.read_csv(pollution_csv)
     df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True)
-    df = df[df["value"] > 0].drop_duplicates(subset=["sensor_id", "timestamp"]).copy()
+    df["pollutant"] = df["pollutant"].str.lower()
+    df = df[df["value"].notna() & (df["value"] >= 0)].drop_duplicates(subset=["sensor_id", "timestamp"]).copy()
 
     # Upsert stations
     stations_df = df[
         ["openaq_location_id", "station_name", "location_id", "latitude", "longitude"]
     ].drop_duplicates(subset=["openaq_location_id"])
+    station_params = (
+        df.groupby("openaq_location_id")["pollutant"]
+        .apply(lambda s: sorted(s.dropna().unique().tolist()))
+        .to_dict()
+    )
 
     station_ops = []
     for _, row in stations_df.iterrows():
-        sta_id = f"STA_{int(row['openaq_location_id'])}"
+        oaq_id = int(row["openaq_location_id"])
+        sta_id = f"STA_{oaq_id}"
         doc = {
             "_id": sta_id,
             "name": str(row["station_name"]),
@@ -100,8 +107,8 @@ def load_stations_and_pollution(db, pm25_csv: Path) -> int:
                 "coordinates": [float(row["longitude"]), float(row["latitude"])],
             },
             "source": "OpenAQ",
-            "source_station_id": str(int(row["openaq_location_id"])),
-            "parameters": ["pm25"],
+            "source_station_id": str(oaq_id),
+            "parameters": station_params.get(oaq_id, []),
             "status": "active",
         }
         station_ops.append(UpdateOne({"_id": sta_id}, {"$set": doc}, upsert=True))
@@ -116,20 +123,23 @@ def load_stations_and_pollution(db, pm25_csv: Path) -> int:
 
     records = []
     for row in df.itertuples(index=False):
-        records.append(
-            {
-                "timestamp": row.timestamp.to_pydatetime(),
-                "metadata": {
-                    "station_id": f"STA_{int(row.openaq_location_id)}",
-                    "location_id": str(row.location_id),
-                    "source": "OpenAQ",
-                },
-                "pollutant": "pm25",
-                "value": float(row.value),
-                "unit": str(row.unit),
-                "quality_flag": "valid",
-            }
-        )
+        doc = {
+            "timestamp": row.timestamp.to_pydatetime(),
+            "metadata": {
+                "station_id": f"STA_{int(row.openaq_location_id)}",
+                "location_id": str(row.location_id),
+                "source": "OpenAQ",
+                "sensor_id": int(row.sensor_id),
+            },
+            "pollutant": str(row.pollutant),
+            "value": float(row.value),
+            "unit": str(row.unit),
+            "quality_flag": "flagged" if getattr(row, "has_flags", False) else "valid",
+        }
+        local_ts = getattr(row, "local_timestamp", None)
+        if isinstance(local_ts, str) and local_ts:
+            doc["original_timestamp"] = local_ts
+        records.append(doc)
 
     batch_size = 5000
     for i in range(0, len(records), batch_size):
@@ -198,13 +208,20 @@ def main():
     client = MongoClient(MONGODB_URI, serverSelectionTimeoutMS=5000)
     db = client[MONGODB_DB]
 
-    pm25_csv = BASE_DIR / "data" / "processed" / "openaq_pm25_2026-11-01_2026-12-25.csv"
-    weather_csv = BASE_DIR / "data" / "processed" / "openmeteo_weather_2026-11-01_2026-12-25.csv"
-    nasa_csv = BASE_DIR / "data" / "processed" / "nasa_power_weather_2026-11-01_2026-12-25.csv"
+    start_date = os.getenv("ECOTRACK_START_DATE", "2026-11-01")
+    end_date = os.getenv("ECOTRACK_END_DATE", "2026-12-25")
+    pollution_csv = BASE_DIR / "data" / "processed" / f"openaq_pollution_{start_date}_{end_date}.csv"
+    if not pollution_csv.exists():
+        legacy_csv = BASE_DIR / "data" / "processed" / f"openaq_pm25_{start_date}_{end_date}.csv"
+        if legacy_csv.exists():
+            print(f"Using legacy PM2.5 dataset: {legacy_csv.name}")
+            pollution_csv = legacy_csv
+    weather_csv = BASE_DIR / "data" / "processed" / f"openmeteo_weather_{start_date}_{end_date}.csv"
+    nasa_csv = BASE_DIR / "data" / "processed" / f"nasa_power_weather_{start_date}_{end_date}.csv"
 
     load_data_sources(db)
     load_locations(db)
-    p_count = load_stations_and_pollution(db, pm25_csv)
+    p_count = load_stations_and_pollution(db, pollution_csv)
     w_count = load_weather(db, weather_csv, nasa_csv)
 
     db.ingestion_jobs.insert_one(

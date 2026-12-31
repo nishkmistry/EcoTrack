@@ -4,6 +4,8 @@ Exposes MongoDB geo-temporal queries, summaries, anomalies, and ML predictions.
 """
 
 import os
+import asyncio
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -14,19 +16,42 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pymongo import MongoClient
+from .sync import sync_openaq_recent
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 load_dotenv(BASE_DIR / ".env")
 
 MONGODB_URI = os.getenv("MONGODB_URI", "mongodb://localhost:27017")
 MONGODB_DB = os.getenv("MONGODB_DB", "ecotrack")
+AUTO_SYNC_MINUTES = int(os.getenv("ECOTRACK_AUTO_SYNC_MINUTES", "60"))
 
 client = MongoClient(MONGODB_URI, serverSelectionTimeoutMS=5000)
 db = client[MONGODB_DB]
 
 CAMS_AIR_QUALITY_URL = "https://air-quality-api.open-meteo.com/v1/air-quality"
+SUPPORTED_POLLUTANTS = ["pm25", "pm10", "no2", "so2", "co", "o3"]
 
-app = FastAPI(title="EcoTrack API", version="2.0.0")
+
+async def _auto_sync_loop():
+    """Periodically sync recent OpenAQ multi-pollutant readings in the background."""
+    while True:
+        try:
+            await asyncio.to_thread(sync_openaq_recent, db)
+        except Exception as exc:
+            print(f"[auto-sync] warning: {exc}")
+        await asyncio.sleep(max(1, AUTO_SYNC_MINUTES) * 60)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    task = asyncio.create_task(_auto_sync_loop())
+    try:
+        yield
+    finally:
+        task.cancel()
+
+
+app = FastAPI(title="EcoTrack API", version="2.0.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -41,6 +66,19 @@ app.add_middleware(
 def health():
     client.admin.command("ping")
     return {"status": "ok", "database": MONGODB_DB, "forecast_provider": "Copernicus CAMS"}
+
+
+@app.post("/api/sync")
+def trigger_sync():
+    """Manually trigger an incremental OpenAQ multi-pollutant sync."""
+    return sync_openaq_recent(db)
+
+
+@app.get("/api/sync/status")
+def get_sync_status():
+    """Return the latest ingestion/auto-sync job status."""
+    job = db.ingestion_jobs.find_one({}, {"_id": 0}, sort=[("completed_at", -1)])
+    return {"auto_sync_minutes": AUTO_SYNC_MINUTES, "latest_job": job}
 
 
 @app.get("/api/locations")
@@ -80,9 +118,14 @@ def get_pollution_summary():
 
 
 @app.get("/api/pollution/trends/{location_id}")
-def get_pollution_trends(location_id: str, limit: int = Query(168, ge=1, le=1000)):
+def get_pollution_trends(
+    location_id: str,
+    pollutant: str = Query("pm25"),
+    limit: int = Query(168, ge=1, le=1000),
+):
+    pollutant_key = pollutant.lower()
     pipeline = [
-        {"$match": {"metadata.location_id": location_id, "pollutant": "pm25"}},
+        {"$match": {"metadata.location_id": location_id, "pollutant": pollutant_key}},
         {
             "$group": {
                 "_id": {
@@ -91,14 +134,71 @@ def get_pollution_trends(location_id: str, limit: int = Query(168, ge=1, le=1000
                     "day": {"$dayOfMonth": "$timestamp"},
                     "hour": {"$hour": "$timestamp"},
                 },
-                "avg_pm25": {"$avg": "$value"},
+                "avg_value": {"$avg": "$value"},
+                "unit": {"$first": "$unit"},
                 "timestamp": {"$first": "$timestamp"},
             }
         },
         {"$sort": {"timestamp": -1}},
         {"$limit": limit},
         {"$sort": {"timestamp": 1}},
-        {"$project": {"_id": 0, "timestamp": 1, "avg_pm25": {"$round": ["$avg_pm25", 2]}}},
+        {
+            "$project": {
+                "_id": 0,
+                "timestamp": 1,
+                "pollutant": {"$literal": pollutant_key},
+                "unit": 1,
+                "avg_value": {"$round": ["$avg_value", 2]},
+                "avg_pm25": {"$round": ["$avg_value", 2]},
+            }
+        },
+    ]
+    return list(db.pollution_readings.aggregate(pipeline))
+
+
+@app.get("/api/pollution/pollutants")
+def get_available_pollutants():
+    """List pollutants available in MongoDB with their units and reading counts."""
+    pipeline = [
+        {
+            "$group": {
+                "_id": "$pollutant",
+                "unit": {"$first": "$unit"},
+                "readings": {"$sum": 1},
+            }
+        },
+        {"$sort": {"_id": 1}},
+        {"$project": {"_id": 0, "pollutant": "$_id", "unit": 1, "readings": 1}},
+    ]
+    return list(db.pollution_readings.aggregate(pipeline))
+
+
+@app.get("/api/pollution/latest/{location_id}")
+def get_latest_pollutants(location_id: str):
+    """Return the latest observed reading for every available pollutant at a location."""
+    pipeline = [
+        {"$match": {"metadata.location_id": location_id}},
+        {"$sort": {"timestamp": -1}},
+        {
+            "$group": {
+                "_id": "$pollutant",
+                "value": {"$first": "$value"},
+                "unit": {"$first": "$unit"},
+                "timestamp": {"$first": "$timestamp"},
+                "station_id": {"$first": "$metadata.station_id"},
+            }
+        },
+        {"$sort": {"_id": 1}},
+        {
+            "$project": {
+                "_id": 0,
+                "pollutant": "$_id",
+                "value": {"$round": ["$value", 2]},
+                "unit": 1,
+                "timestamp": 1,
+                "station_id": 1,
+            }
+        },
     ]
     return list(db.pollution_readings.aggregate(pipeline))
 
@@ -110,11 +210,6 @@ def get_anomalies(location_id: Optional[str] = None, limit: int = Query(50, ge=1
         query["location_id"] = location_id
     docs = list(db.anomalies.find(query, {"_id": 0}).sort("timestamp", -1).limit(limit))
     return docs
-
-
-@app.get("/api/models")
-def get_models():
-    return list(db.ml_models.find({}, {"trained_at": 0}))
 
 
 def get_cpcb_pm25_category(pm25: float) -> dict:
@@ -225,6 +320,7 @@ def predict_next_hour(location_id: str):
         "target": "pm25",
         "predicted_value": forecasts["1h"],
         "unit": "µg/m³",
+        "model_id": "CAMS_GLOBAL_V1",
         "forecast_generated_at": now,
         "forecast_for": datetime.fromisoformat(times[idx_1h]).replace(tzinfo=timezone.utc),
         "model": {

@@ -1,7 +1,7 @@
 """
-OpenAQ v3 Station & Coverage Audit Script for EcoTrack.
+OpenAQ v3 Station & Multi-Pollutant Coverage Audit Script for EcoTrack.
 Requires OPENAQ_API_KEY in .env or environment variables.
-Inspects Indian monitoring stations, available parameters (pm25, pm10, no2, etc.),
+Inspects Indian monitoring stations, available parameters (pm25, pm10, no2, so2, co, o3),
 and temporal coverage for target cities.
 """
 
@@ -16,6 +16,8 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
 
 OPENAQ_BASE = "https://api.openaq.org/v3"
+
+TARGET_POLLUTANTS = ["pm25", "pm10", "no2", "so2", "co", "o3"]
 
 TARGET_CITIES = {
     "LOC001": {"name": "Surat", "lat": 21.1702, "lon": 72.8311},
@@ -44,22 +46,24 @@ def audit_city_stations(api_key: str, radius_m: int = 25000) -> pd.DataFrame:
 
         for st in results:
             sensors = st.get("sensors", [])
-            param_names = sorted({s.get("parameter", {}).get("name") for s in sensors if s.get("parameter")})
+            param_names = sorted({(s.get("parameter") or {}).get("name") for s in sensors if s.get("parameter")})
+            param_set = set(param_names)
             coords = st.get("coordinates") or {}
-            rows.append(
-                {
-                    "location_id": loc_id,
-                    "city": info["name"],
-                    "openaq_location_id": st.get("id"),
-                    "station_name": st.get("name"),
-                    "latitude": coords.get("latitude"),
-                    "longitude": coords.get("longitude"),
-                    "parameters": ",".join(param_names),
-                    "has_pm25": "pm25" in param_names,
-                    "datetime_first": (st.get("datetimeFirst") or {}).get("utc"),
-                    "datetime_last": (st.get("datetimeLast") or {}).get("utc"),
-                }
-            )
+            row = {
+                "location_id": loc_id,
+                "city": info["name"],
+                "openaq_location_id": st.get("id"),
+                "station_name": st.get("name"),
+                "latitude": coords.get("latitude"),
+                "longitude": coords.get("longitude"),
+                "parameters": ",".join(param_names),
+                "pollutant_count": sum(1 for p in TARGET_POLLUTANTS if p in param_set),
+                "datetime_first": (st.get("datetimeFirst") or {}).get("utc"),
+                "datetime_last": (st.get("datetimeLast") or {}).get("utc"),
+            }
+            for p in TARGET_POLLUTANTS:
+                row[f"has_{p}"] = p in param_set
+            rows.append(row)
 
     return pd.DataFrame(rows)
 
@@ -79,11 +83,11 @@ def main():
 
     print(f"Total stations found: {len(df)}")
     if not df.empty:
-        summary = df.groupby("city").agg(
-            total_stations=("openaq_location_id", "count"),
-            pm25_stations=("has_pm25", "sum"),
-        )
-        print("\nStation coverage by city:")
+        agg_spec = {"total_stations": ("openaq_location_id", "count")}
+        for p in TARGET_POLLUTANTS:
+            agg_spec[f"{p}_stations"] = (f"has_{p}", "sum")
+        summary = df.groupby("city").agg(**agg_spec)
+        print("\nMulti-pollutant station coverage by city:")
         print(summary.to_string())
         print(f"\nDetailed audit saved to {out_path}")
 
