@@ -16,7 +16,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pymongo import MongoClient
-from .sync import sync_openaq_recent
+from .sync import sync_all
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 load_dotenv(BASE_DIR / ".env")
@@ -33,10 +33,10 @@ SUPPORTED_POLLUTANTS = ["pm25", "pm10", "no2", "so2", "co", "o3"]
 
 
 async def _auto_sync_loop():
-    """Periodically sync recent OpenAQ multi-pollutant readings in the background."""
+    """Periodically sync recent OpenAQ pollution + Open-Meteo weather readings."""
     while True:
         try:
-            await asyncio.to_thread(sync_openaq_recent, db)
+            await asyncio.to_thread(sync_all, db)
         except Exception as exc:
             print(f"[auto-sync] warning: {exc}")
         await asyncio.sleep(max(1, AUTO_SYNC_MINUTES) * 60)
@@ -70,15 +70,20 @@ def health():
 
 @app.post("/api/sync")
 def trigger_sync():
-    """Manually trigger an incremental OpenAQ multi-pollutant sync."""
-    return sync_openaq_recent(db)
+    """Manually trigger an incremental sync of both OpenAQ pollution and
+    Open-Meteo weather readings."""
+    return sync_all(db)
 
 
 @app.get("/api/sync/status")
 def get_sync_status():
-    """Return the latest ingestion/auto-sync job status."""
-    job = db.ingestion_jobs.find_one({}, {"_id": 0}, sort=[("completed_at", -1)])
-    return {"auto_sync_minutes": AUTO_SYNC_MINUTES, "latest_job": job}
+    """Return the latest auto-sync job status per job type (pollution + weather)."""
+    jobs_by_type = {}
+    for job_type in ("auto_sync_openaq", "auto_sync_weather"):
+        jobs_by_type[job_type] = db.ingestion_jobs.find_one(
+            {"job_type": job_type}, {"_id": 0}, sort=[("completed_at", -1)]
+        )
+    return {"auto_sync_minutes": AUTO_SYNC_MINUTES, "latest_jobs": jobs_by_type}
 
 
 @app.get("/api/locations")
@@ -201,6 +206,63 @@ def get_latest_pollutants(location_id: str):
         },
     ]
     return list(db.pollution_readings.aggregate(pipeline))
+
+
+@app.get("/api/weather/latest/{location_id}")
+def get_latest_weather(location_id: str, source: Optional[str] = Query(None)):
+    """Return the most recent weather_readings document for a location.
+
+    `source` optionally restricts to a single provider ("Open-Meteo" or "NASA POWER")
+    when a location has reanalysis data from both.
+    """
+    query = {"metadata.location_id": location_id}
+    if source:
+        query["metadata.source"] = source
+    doc = db.weather_readings.find_one(
+        query,
+        {"_id": 0},
+        sort=[("timestamp", -1)],
+    )
+    if doc is None:
+        raise HTTPException(status_code=404, detail="No weather readings found for this location.")
+    for key in ("temperature", "humidity", "wind_speed", "wind_direction", "precipitation", "pressure"):
+        if key in doc:
+            doc[key] = round(doc[key], 2)
+    return doc
+
+
+@app.get("/api/weather/trends/{location_id}")
+def get_weather_trends(
+    location_id: str,
+    source: Optional[str] = Query(None),
+    limit: int = Query(168, ge=1, le=1000),
+):
+    """Hourly/daily weather trend series for a location, same shape as
+    /api/pollution/trends/{location_id} so the frontend can chart them together."""
+    match = {"metadata.location_id": location_id}
+    if source:
+        match["metadata.source"] = source
+    pipeline = [
+        {"$match": match},
+        {"$sort": {"timestamp": -1}},
+        {"$limit": limit},
+        {"$sort": {"timestamp": 1}},
+        {
+            "$project": {
+                "_id": 0,
+                "timestamp": 1,
+                "source": "$metadata.source",
+                "dataset": "$metadata.dataset",
+                "temperature": {"$round": ["$temperature", 2]},
+                "humidity": {"$round": ["$humidity", 2]},
+                "wind_speed": {"$round": ["$wind_speed", 2]},
+                "wind_direction": {"$round": ["$wind_direction", 2]},
+                "precipitation": {"$round": ["$precipitation", 2]},
+                "pressure": {"$round": ["$pressure", 2]},
+            }
+        },
+    ]
+    return list(db.weather_readings.aggregate(pipeline))
 
 
 @app.get("/api/anomalies")

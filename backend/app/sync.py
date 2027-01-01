@@ -18,6 +18,16 @@ load_dotenv(BASE_DIR / ".env")
 OPENAQ_BASE = "https://api.openaq.org/v3"
 SUPPORTED_POLLUTANTS = {"pm25", "pm10", "no2", "so2", "co", "o3"}
 
+OPEN_METEO_FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+WEATHER_HOURLY_VARS = [
+    "temperature_2m",
+    "relative_humidity_2m",
+    "wind_speed_10m",
+    "wind_direction_10m",
+    "precipitation",
+    "surface_pressure",
+]
+
 
 def _get_latest_station_timestamps(db) -> dict[tuple[str, str], datetime]:
     """Return latest stored timestamp per (station_id, pollutant)."""
@@ -152,3 +162,117 @@ def sync_openaq_recent(db, lookback_hours: int = 48) -> dict:
         }
     )
     return {"status": "ok", "inserted": len(new_docs), "synced_at": now.isoformat()}
+
+
+def _get_latest_weather_timestamps(db) -> dict[tuple[str, str], datetime]:
+    """Return latest stored weather timestamp per (location_id, source)."""
+    pipeline = [
+        {
+            "$group": {
+                "_id": {"location_id": "$metadata.location_id", "source": "$metadata.source"},
+                "max_ts": {"$max": "$timestamp"},
+            }
+        }
+    ]
+    latest = {}
+    for doc in db.weather_readings.aggregate(pipeline):
+        key = (doc["_id"]["location_id"], doc["_id"]["source"])
+        ts = doc["max_ts"]
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        latest[key] = ts
+    return latest
+
+
+def sync_weather_recent(db, past_days: int = 3) -> dict:
+    """Fetch recent hourly weather for every tracked location via Open-Meteo's
+    forecast API (which also serves the last few days of actual observations via
+    `past_days`, unlike the ERA5 archive endpoint which lags ~5 days). No API key
+    required. Skips records already stored for a given (location_id, source, hour)."""
+    now = datetime.now(timezone.utc)
+    locations = list(db.locations.find({}, {"name": 1, "coordinates": 1}))
+    if not locations:
+        return {"status": "skipped", "reason": "No locations in MongoDB", "inserted": 0}
+
+    latest_map = _get_latest_weather_timestamps(db)
+    source = "Open-Meteo"
+    new_docs = []
+    failures = []
+
+    for loc in locations:
+        loc_id = loc["_id"]
+        try:
+            lon, lat = loc["coordinates"]["coordinates"]
+        except (KeyError, TypeError, ValueError):
+            continue
+
+        last_ts = latest_map.get((loc_id, source), now - timedelta(days=past_days))
+
+        try:
+            resp = requests.get(
+                OPEN_METEO_FORECAST_URL,
+                params={
+                    "latitude": lat,
+                    "longitude": lon,
+                    "hourly": ",".join(WEATHER_HOURLY_VARS),
+                    "past_days": past_days,
+                    "forecast_days": 1,
+                    "timezone": "UTC",
+                },
+                timeout=20,
+            )
+            if resp.status_code != 200:
+                failures.append({"location_id": loc_id, "error": f"HTTP {resp.status_code}"})
+                continue
+            hourly = resp.json().get("hourly", {})
+        except Exception as exc:
+            failures.append({"location_id": loc_id, "error": str(exc)})
+            continue
+
+        times = hourly.get("time", [])
+        for i, t in enumerate(times):
+            ts = datetime.fromisoformat(t).replace(tzinfo=timezone.utc)
+            if ts <= last_ts:
+                continue
+
+            def _val(var):
+                vals = hourly.get(var, [])
+                return vals[i] if i < len(vals) else None
+
+            temp = _val("temperature_2m")
+            if temp is None:
+                continue
+            new_docs.append(
+                {
+                    "timestamp": ts,
+                    "metadata": {"location_id": loc_id, "source": source, "dataset": "forecast_api"},
+                    "temperature": float(temp),
+                    "humidity": float(_val("relative_humidity_2m") or 0),
+                    "wind_speed": float(_val("wind_speed_10m") or 0),
+                    "wind_direction": float(_val("wind_direction_10m") or 0),
+                    "precipitation": float(_val("precipitation") or 0),
+                    "pressure": float(_val("surface_pressure") or 0),
+                    "is_model_reanalysis": False,
+                }
+            )
+
+    if new_docs:
+        db.weather_readings.insert_many(new_docs, ordered=False)
+
+    db.ingestion_jobs.insert_one(
+        {
+            "job_type": "auto_sync_weather",
+            "status": "completed" if not failures else "completed_with_errors",
+            "weather_records_loaded": len(new_docs),
+            "failures": failures,
+            "completed_at": now,
+        }
+    )
+    return {"status": "ok", "inserted": len(new_docs), "failures": failures, "synced_at": now.isoformat()}
+
+
+def sync_all(db) -> dict:
+    """Run both pollution and weather incremental syncs and return a combined report."""
+    pollution_result = sync_openaq_recent(db)
+    weather_result = sync_weather_recent(db)
+    return {"pollution": pollution_result, "weather": weather_result}
